@@ -8,6 +8,7 @@ real API does. Auth: ``Authorization: Bearer <token>`` (or ``token <token>``).
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import math
@@ -3627,10 +3628,13 @@ _GH_Q_WS = re.compile(r"[^\S\x1c-\x1f]+")
 # is free text, and the last alternative keeps a quoted run, with what looks like a qualifier
 # inside it, as free text too (see :func:`search_issues`). The key may hold a `-`, so
 # `review-requested:` is read as one qualifier. No key the issue search applies has a `-`, so the
-# count can leave those qualifiers out (see :func:`_search_counted_chars`).
+# count can leave those qualifiers out (see :func:`_search_counted_chars`). A value is a quoted run
+# or runs on to the next space (see :func:`_parse_q`).
 _GH_OP = re.compile(
-    r'((?<![^ \t\n\r\f\v])(?:"(?![^"]*"))?|"[^"]*")(-)?([\w-]+):("[^"]*"|\S+)|"[^"]*"'
+    r'((?<![^ \t\n\r\f\v])(?:"(?![^"]*"))?|"[^"]*")(-)?([\w-]+):("[^"]*"|\S[^ ]*)|"[^"]*"'
 )
+# The whitespace dropped from the end of a bare value: `_GH_Q_WS` without U+00A0.
+_GH_VALUE_END = re.compile(r"[^\S\xa0\x1c-\x1f]+$")
 # The quoted and bare runs :func:`_search_counted_chars` counts in an issue search.
 _GH_TERM = re.compile(r'"([^"]*)"|(\S+)')
 # A key outside the issue-search vocabulary stays free text.
@@ -3649,18 +3653,33 @@ def _parse_q(q: str, keys: set[str], negatable: set[str] = frozenset()) -> tuple
 
     A `-` starting a qualifier whose key is in `negatable` negates it, and the value is kept
     under the key with a `-` before it (`-label:bug` as ``{"-label": ["bug"]}``). Under a key
-    outside `negatable` the `-` stays as free text and the qualifier is read as written."""
+    outside `negatable` the `-` stays as free text and the qualifier is read as written.
+
+    Measured against api.github.com on 2026-12-15, one `GET /search/issues` per `q` beside
+    `repo:psf/requests timeout`, which alone answered 843:
+
+    - a key is read as written: `LABEL:Bug`, `Label:Bug`, `-LABEL:Bug`, `IS:closed`,
+      `STATE:closed`, `AUTHOR:kennethreitz`, `IN:title` and `TYPE:pr` each answered 0, and
+      `REPO:psf/requests timeout` 14, so it named no repository. A key of `negatable` in another
+      case is kept as it is spelt, for the caller to find nothing, and any other stays free text
+    - a bare value ends at a space only: `label:Bug connection` answered 14, and 0 with a tab, LF,
+      VT, FF, CR, U+001C, U+001F, U+0085, U+00A0, U+2000, U+2028 or U+3000 for the space. A quoted
+      one ends at its `"`: `label:"Bug"`, a tab and `connection` answered the 14
+    - a tab or LF ending `q` is dropped, `label:Bug` before either answering its 25, where U+00A0
+      and U+001C there answered 0"""
     quals: dict[str, list[str]] = {}
 
     def _take(m):
         before, minus, key, value = m.groups()
-        if key is not None and key.lower() in keys:
-            key = key.lower()
-            negated = minus is not None
-            name = "-" + key if negated and key in negatable else key
-            quals.setdefault(name, []).append(value.strip('"'))
-            return before + ("- " if negated and key not in negatable else " ")
-        return m.group(0)
+        folded = key.lower() if key is not None else None
+        if folded not in keys or (key != folded and folded not in negatable):
+            return m.group(0)
+        negated = minus is not None
+        name = "-" + key if negated and folded in negatable else key
+        if not value.startswith('"'):
+            value = _GH_VALUE_END.sub("", value)
+        quals.setdefault(name, []).append(value.strip('"'))
+        return before + ("- " if negated and folded not in negatable else " ")
 
     free = _GH_Q_WS.sub(" ", _GH_OP.sub(_take, q)).strip(" ")
     return free, quals
@@ -3722,12 +3741,16 @@ def _issue_negations(quals: dict) -> dict:
       `author:kennethreitz -author:KENNETHREITZ` 835, `is:merged -is:merged` 789 and
       `state:closed -state:closed` 40, where `label:Bug -label:Planned` answered 20 of the 25
 
-    So `-is:` keeps only `merged`, and `-type:` and `-in:` keep nothing."""
+    Measured there on 2026-12-15, `-is:draft` answered 121, the 125 pull requests less the 4 of
+    `is:draft`, and `-is:unmerged` 772, the 843 less the 71 of `is:unmerged`, where `-is:locked`,
+    `-is:private`, `-is:public`, `-is:bogus` and `-type:bogus` each answered 843.
+
+    So `-is:` keeps only `merged`, `draft` and `unmerged`, and `-type:` and `-in:` keep nothing."""
     out = {k: v for k, v in quals.items() if not k.startswith("-")}
     for key, fold in _GH_ISSUE_NEGATION_FOLDS.items():
         negated = quals.get("-" + key, [])
         if key == "is":
-            negated = [v for v in negated if v.lower() == "merged"]
+            negated = [v for v in negated if v.lower() in ("merged", "draft", "unmerged")]
         if negated:
             dropped = {fold(v) for v in negated}
             out[key] = [v for v in out.get(key, []) if fold(v) not in dropped]
@@ -3741,26 +3764,50 @@ def _issue_author_is(row, value: str) -> bool:
     return value.lower() == login or value.lower() in (row["author_email"] or "").lower()
 
 
-def _issue_qual_match(row, quals: dict) -> bool:
-    """Whether the row is kept by `quals`, as :func:`_issue_negations` leaves them."""
+def _issue_is_match(row, value: str, private: Callable[[str], bool]) -> bool:
+    """Whether `is:value` keeps the row, `private` saying whether a repository is private.
+
+    Measured against api.github.com on 2026-12-15, one `GET /search/issues` per `q` beside
+    `repo:psf/requests timeout`, a public repository, which alone answered 843, 125 of them pull
+    requests and 54 of those merged: `is:draft` answered 4, `is:unmerged` 71, `is:locked` 767,
+    `is:unlocked` 76, `is:public` 843, and `is:private` and `is:bogus` 0.
+
+    No row here is a draft or locked (see :func:`_pr_obj` and :func:`_shared_obj`), so `draft`
+    and `locked` keep none and `unlocked` keeps every one."""
+    pull = row["kind"] == "pull_request"
+    if value in ("issue", "pr"):
+        return pull == (value == "pr")
+    if value in ("open", "closed"):
+        return row["state"] == value
+    if value in ("merged", "unmerged"):
+        return pull and bool(row["merged_at"]) == (value == "merged")
+    if value in ("public", "private"):
+        return private(row["repo"]) == (value == "private")
+    return value == "unlocked"
+
+
+def _issue_qual_match(row, quals: dict, private: Callable[[str], bool]) -> bool:
+    """Whether the row is kept by `quals`, as :func:`_issue_negations` leaves them. A negated
+    `is:` value leaves out what the value keeps, and `-is:draft` the issues too, as measured
+    there."""
     labels = [x.lower() for x in store.jcol(row, "labels")]
-    if quals.get("-is") and row["merged_at"]:
-        return False
+    for v in quals.get("-is", []):
+        v = v.lower()
+        if _issue_is_match(row, v, private) or (v == "draft" and row["kind"] != "pull_request"):
+            return False
     if row["state"] in quals.get("-state", []):
         return False
     if any(v.lower() in labels for v in quals.get("-label", [])):
         return False
     if any(_issue_author_is(row, v) for v in quals.get("-author", [])):
         return False
-    for v in quals.get("is", []) + quals.get("type", []):
-        v = v.lower()
-        if v == "issue" and row["kind"] == "pull_request":
+    for v in quals.get("is", []):
+        if not _issue_is_match(row, v.lower(), private):
             return False
-        if v == "pr" and row["kind"] != "pull_request":
-            return False
-        if v in ("open", "closed") and row["state"] != v:
-            return False
-        if v == "merged" and not row["merged_at"]:
+    # `type:` names a kind and nothing else: `type:open`, `type:merged` and `type:bogus` each
+    # answered 0 beside `repo:psf/requests timeout` (measured against api.github.com on 2026-12-15).
+    for v in quals.get("type", []):
+        if v.lower() not in ("issue", "pr") or not _issue_is_match(row, v.lower(), private):
             return False
     # A state is matched as written, as a negated one is (see :func:`_issue_negations`):
     # `state:closed timeout` answered 803 beside `repo:psf/requests`, where `state:CLOSED timeout`
@@ -3902,6 +3949,8 @@ async def search_issues(
     if not odata.strip_blanks(q):
         raise _search_validation_failed("q")
     free, quals = _parse_q(q, _GH_ISSUE_QUALS, _GH_ISSUE_NEGATABLE)
+    # A qualifier whose key is not in lower case finds nothing (see :func:`_parse_q`).
+    unread = any(k != k.lower() for k in quals)
     quals = _issue_negations(quals)
     # The bound is the lexical search's. Where real runs the semantic search it was asked for, 250
     # words in 1,999 characters were served, and where it falls back a word of 257 was refused
@@ -3940,7 +3989,10 @@ async def search_issues(
         cand = store.search_documents(conn, free, "github", ids, limit=10_000, container=container)
     else:
         cand = store.list_documents(conn, "github", container, ids, limit=10_000)
-    matched = [r for r in cand if r["kind"] != "file" and _issue_qual_match(r, quals)]
+    if unread:
+        cand = []
+    private = functools.cache(lambda name: not store.container_has_public(conn, "github", name))
+    matched = [r for r in cand if r["kind"] != "file" and _issue_qual_match(r, quals, private)]
     ab = _api_base(request)
     items = [
         _issue_obj(conn, owner, r["repo"], r, ab, _version(request))

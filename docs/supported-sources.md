@@ -146,7 +146,7 @@ Field names are snake_case, as Fireflies' own schema has them. Full introspectio
 
 | Endpoint | Notes |
 |---|---|
-| `search/issues` | `q`: free text + `repo:` `is:` `state:` `type:` `label:` `author:`, and a `-` before `label:`, `author:`, `state:` or `is:merged` leaving out what it names, as real does; `search_type`: `semantic` and `hybrid` are answered as real answers them, over lexical matches |
+| `search/issues` | `q`: free text + `repo:` `is:` `state:` `type:` `label:` `author:`, each key in lower case and each value running to the next space, and a `-` before `label:`, `author:`, `state:`, `is:merged`, `is:unmerged` or `is:draft` leaving out what it names, as real does; an `is:` or `type:` value real does not know finds nothing; `search_type`: `semantic` and `hybrid` are answered as real answers them, over lexical matches |
 | `search/code` | `q`: free text over a file's body and path + `repo:` `path:` `filename:` `extension:` `in:file`/`in:path` |
 | `orgs/{org}` | |
 | `orgs/{org}/repos` | `type`, `sort`, `direction`: real's enums and defaults, each direction as measured; `created`, `updated` and `pushed` are one derived order here |

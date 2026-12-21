@@ -3190,7 +3190,8 @@ def test_github_issue_search_refuses_a_query_less_search(gh_client, gh_admin_h):
 
 # An issue search's `q`, and the `total_count` it answers over the `gh_client` corpus: 11 issues
 # and pull requests, of them 2 issues, 1 pull request merged and closed, 2 labelled `bug`, one of
-# those also `gateway`, 5 by bob, and 10 holding the word `the`, one of those labelled `bug`.
+# those also `gateway`, 5 by bob, and 10 holding the word `the`, one of those labelled `bug`. One
+# pull request is in `vault`, the one repository with no public document.
 _ISSUE_SEARCH_QUALIFIERS = {
     "is:issue": 2,
     "is:merged": 1,
@@ -3251,6 +3252,51 @@ _ISSUE_SEARCH_QUALIFIERS = {
     "-is:open": 11,
     "-type:issue": 11,
     "-in:title": 11,
+    # a key is read as written: in another case it finds nothing, and `REPO:` names no repository
+    "LABEL:bug": 0,
+    "Label:bug": 0,
+    "-LABEL:bug": 0,
+    "IS:issue": 0,
+    "STATE:closed": 0,
+    "AUTHOR:bob": 0,
+    "IN:title": 0,
+    "TYPE:pr": 0,
+    "REPO:ghost-zz-9876": 0,
+    # a bare value ends at a space only, and a quoted one at its `"`
+    "label:bug the": 1,
+    **{f"label:bug{c}the": 0 for c in "\t\n\v\f\r\x1c\x1f\x85\xa0\u2000\u2028\u3000"},
+    'label:"bug"\tthe': 1,
+    "label:bug is:pr": 1,
+    "label:bug\tis:pr": 0,
+    "-label:bug\tthe": 11,
+    "repo:gateway the": 1,
+    "repo:gateway\tthe": 422,
+    # a tab or LF ending `q` is dropped, where U+00A0 and U+001C are part of the value
+    "label:bug\t": 2,
+    "label:bug\n": 2,
+    "label:bug\xa0": 0,
+    "label:bug\x1c": 0,
+    # an `is:` value follows the row, one real does not know finds nothing, and `type:` names a
+    # kind only
+    "is:bogus": 0,
+    "type:bogus": 0,
+    "type:open": 0,
+    "type:merged": 0,
+    "is:draft": 0,
+    "is:locked": 0,
+    "is:unlocked": 11,
+    "is:unmerged": 8,
+    "is:issue is:unmerged": 0,
+    "is:public": 10,
+    "is:private": 1,
+    # negated, `draft` keeps the pull requests and `unmerged` leaves its own out; no other applies
+    "-is:draft": 9,
+    "-is:unmerged": 3,
+    "-is:locked": 11,
+    "-is:private": 11,
+    "-is:public": 11,
+    "-is:bogus": 11,
+    "-type:bogus": 11,
 }
 
 
@@ -3267,7 +3313,7 @@ def test_github_issue_search_reads_a_qualifier_as_real_does(gh_client, gh_admin_
     answered = {}
     for q in _ISSUE_SEARCH_QUALIFIERS:
         r = c.get("/github/search/issues", headers=gh_admin_h, params={"q": q})
-        answered[q] = r.json()["total_count"]
+        answered[q] = r.json().get("total_count", r.status_code)
     assert answered == _ISSUE_SEARCH_QUALIFIERS
 
 
