@@ -758,6 +758,7 @@ def test_a_graphql_vendor_writes_a_lone_surrogate_as_an_escape(
 # The middlewares of `backlot.main` a request runs, outermost first: its own vendor's, and none of
 # another's. The Drive `HEAD` and the Slack `POST` each have a row beside their vendor's `GET`, for
 # the middlewares only that method runs.
+_ESF = "put_the_esf_headers_on_a_google_operation_answer"
 _ADMIN = "Bearer {admin}"
 _RUNS = [
     pytest.param(
@@ -813,26 +814,30 @@ _RUNS = [
         ],
         id="jira",
     ),
-    pytest.param("GET", "/drive/v3/about", {}, [], id="drive"),
-    pytest.param("GET", "/drive/v3/about?fields=kind", {}, [], id="drive query"),
+    pytest.param("GET", "/drive/v3/about", {}, [_ESF], id="drive"),
+    pytest.param("GET", "/drive/v3/about?fields=kind", {}, [_ESF], id="drive query"),
     pytest.param(
-        "HEAD", "/drive/v3/about", {}, ["answer_head_as_the_get_without_its_body"], id="drive HEAD"
+        "HEAD",
+        "/drive/v3/about",
+        {},
+        ["answer_head_as_the_get_without_its_body", _ESF],
+        id="drive HEAD",
     ),
     pytest.param(
         "GET",
         "/drive/v3/about?fields=a%80b",
         {},
-        ["read_a_drive_or_editor_query_as_google_does"],
+        ["read_a_drive_or_editor_query_as_google_does", _ESF],
         id="drive escape",
     ),
     pytest.param(
         "GET",
         "/docs/v1/documents/nope?fields=a%80b",
         {},
-        ["read_a_drive_or_editor_query_as_google_does"],
+        ["read_a_drive_or_editor_query_as_google_does", _ESF],
         id="docs escape",
     ),
-    pytest.param("GET", "/gmail/v1/users/me/profile?fields=a%80b", {}, [], id="gmail escape"),
+    pytest.param("GET", "/gmail/v1/users/me/profile?fields=a%80b", {}, [_ESF], id="gmail escape"),
     pytest.param(
         "GET",
         "/s3/",

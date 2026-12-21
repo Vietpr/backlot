@@ -6616,7 +6616,8 @@ def test_a_family_path_with_no_route_is_not_answered_by_calling_an_unchecked_nam
 # What www.googleapis.com answered, with no credential and one connection per request, to targets
 # no route here serves: (method, target, answer). A page is the 404 as (its `Server`, the echoed
 # target, its length in bytes), with no `Server` where the front end answers it itself; the
-# uploads' 405 is `upload`. The dates are where each answer is built:
+# uploads' 405 is `upload`. A page with `Server: ESF` carried `routers.google.ESF_HEADERS`, and a
+# page with no `Server` and the uploads' 405 none of them. The dates are where each answer is built:
 # ``routers.google._DRIVE_MOUNTS``, ``routers.google.upload_server_refusal`` and
 # ``backlot.main.answer_a_www_googleapis_target_no_route_serves_as_the_front_end_does``.
 # fmt: off
@@ -6650,6 +6651,18 @@ _FRONT_END_ROWS = [
 # fmt: on
 
 
+_ESF = ("ESF", "0", "SAMEORIGIN", "nosniff")
+_NO_ESF = (None, None, None, None)
+
+
+def _beside_the_server(r):
+    """The three headers ESF puts beside its `Server`, as ``r`` carries them."""
+    return tuple(
+        r.headers.get(name)
+        for name in ("x-xss-protection", "x-frame-options", "x-content-type-options")
+    )
+
+
 def test_a_target_the_front_end_answers_is_answered_as_it_does(client):
     """The rows `_FRONT_END_ROWS` records, each as www.googleapis.com answered it: the 404 page for
     `/drive`, for a path that runs on from a mount (`/drive/v3x`) and for a `GET`, a `PUT`, a
@@ -6666,6 +6679,7 @@ def test_a_target_the_front_end_answers_is_answered_as_it_does(client):
                 r.headers["server"],
                 re.fullmatch(r"AFy3sg[0-3][A-Za-z0-9_-]{65}", ident) is not None,
                 r.content,
+                _beside_the_server(r),
             )
         echoed = re.search(rb"<code>(.*?)</code>", r.content)
         return (
@@ -6675,14 +6689,23 @@ def test_a_target_the_front_end_answers_is_answered_as_it_does(client):
             r.headers.get("referrer-policy"),
             echoed.group(1).decode() if echoed else None,
             len(r.content),
+            _beside_the_server(r),
         )
 
     def expected(method, want):
         if want == "upload":
             body = b"" if method == "HEAD" else b"Method Not Allowed"
-            return 405, "text/plain; charset=utf-8", "UploadServer", True, body
+            return 405, "text/plain; charset=utf-8", "UploadServer", True, body, _NO_ESF[1:]
         server, *page = want
-        return 404, "text/html; charset=UTF-8", server, None if server else "no-referrer", *page
+        beside = _ESF[1:] if server else _NO_ESF[1:]
+        return (
+            404,
+            "text/html; charset=UTF-8",
+            server,
+            None if server else "no-referrer",
+            *page,
+            beside,
+        )
 
     assert {(m, t): answer(m, t) for m, t, _ in _FRONT_END_ROWS} == {
         (m, t): expected(m, want) for m, t, want in _FRONT_END_ROWS
@@ -6693,6 +6716,84 @@ def test_a_target_the_front_end_answers_is_answered_as_it_does(client):
     # the uploads' 405 has an id of its own on each answer
     ids = {client.get("/upload/drive/v3/files").headers["x-guploader-uploadid"] for _ in range(3)}
     assert len(ids) == 3
+
+
+# Requests www.googleapis.com and the Docs, Sheets, Slides and Gmail hosts answered with
+# `Server: ESF` and the three headers beside it (``routers.google.ESF_HEADERS``), and the status
+# of each: (method, target, whether a token is sent, request headers, status). `{doc}` is a
+# document and `{sheet}` a spreadsheet the caller reads.
+_ESF_ROWS = [
+    ("GET", "/drive/v3/about", False, {}, 401),
+    ("GET", "/drive/v3/about", False, {"Authorization": "Bearer x"}, 401),
+    ("GET", "/drive/v3/about?$.xgafv=x", False, {}, 400),
+    ("GET", "/drive/v3/about", False, {"Content-Encoding": "zz"}, 415),
+    ("GET", "/drive/v3/about?callback=a.b", False, {}, 200),
+    ("GET", "/drive/v2/about", False, {}, 401),
+    ("GET", "/gmail/v1/users/me/profile", False, {}, 401),
+    ("GET", "/docs/v1/documents/x", False, {}, 401),
+    ("GET", "/slides/v1/presentations/x", False, {}, 401),
+    ("GET", "/sheets/v4/spreadsheets/x", False, {}, 403),
+    ("GET", "/drive/v3/about?fields=kind", True, {}, 200),
+    ("GET", "/drive/v3/files", True, {}, 200),
+    ("HEAD", "/drive/v3/files", True, {}, 200),
+    ("GET", "/drive/v3/files/{doc}/export?mimeType=text/plain", True, {}, 200),
+    ("GET", "/docs/v1/documents/{doc}", True, {}, 200),
+    ("GET", "/sheets/v4/spreadsheets/{sheet}", True, {}, 200),
+    ("GET", "/gmail/v1/users/me/profile", True, {}, 200),
+    ("GET", "/gmail/v1/users/me/labels", True, {}, 200),
+    ("GET", "/drive/v3/files/nosuch", True, {}, 404),
+    ("GET", "/docs/v1/documents/nosuch", True, {}, 404),
+    ("GET", "/sheets/v4/spreadsheets/nosuch", True, {}, 404),
+]
+
+
+def test_an_answer_real_sends_with_server_esf_carries_the_headers_esf_puts_beside_it(
+    client, admin_h
+):
+    """Each of `_ESF_ROWS` and a Drive and a Gmail batch of one read carry `Server: ESF`,
+    `X-XSS-Protection: 0`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`, and
+    a batch's part none of them. The front end's 400 to a `GET` with a body carried none."""
+    doc = _drive_find(client, admin_h, "Brand")["id"]
+    listed = client.get(
+        "/drive/v3/files",
+        params={"q": "mimeType = 'application/vnd.google-apps.spreadsheet'"},
+        headers=admin_h,
+    )
+    sheet = listed.json()["files"][0]["id"]
+    got, expected = {}, {}
+    for method, target, token, headers, status in _ESF_ROWS:
+        r = client.request(
+            method,
+            target.format(doc=doc, sheet=sheet),
+            headers={**(admin_h if token else {}), **headers},
+        )
+        key = method, target, token, *headers.items()
+        got[key] = r.status_code, r.headers.get("server"), *_beside_the_server(r)
+        expected[key] = status, *_ESF
+    for endpoint, read in (
+        (_DRIVE_BATCH, "/drive/v3/about?fields=kind"),
+        ("/batch/gmail/v1", "/gmail/v1/users/me/profile"),
+        ("/batch", "/gmail/v1/users/me/profile"),
+    ):
+        r = client.post(
+            endpoint,
+            headers={**admin_h, "Content-Type": "multipart/mixed; boundary=b"},
+            content=f"--b\r\nContent-Type: application/http\r\n\r\nGET {read} HTTP/1.1\r\n\r\n"
+            "--b--\r\n",
+        )
+        part = r.text.lower()
+        got[endpoint] = (
+            r.status_code,
+            r.headers.get("server"),
+            *_beside_the_server(r),
+            "http/1.1 200 ok" in part,
+            [name for name in ("server:", "x-xss", "x-frame", "x-content-type") if name in part],
+        )
+        expected[endpoint] = 200, *_ESF, True, []
+    r = client.request("GET", "/drive/v3/about", headers={"Content-Length": "1"}, content=b"x")
+    got["a body"] = r.status_code, r.headers.get("server"), *_beside_the_server(r)
+    expected["a body"] = 400, *_NO_ESF
+    assert got == expected
 
 
 def test_drive_v2_about_is_the_401_of_an_operation_with_no_credential(client, admin_h):

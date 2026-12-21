@@ -529,6 +529,17 @@ QUERY_AS_SENT = "google_query_as_sent"
 _DRIVE_MOUNTS = ("/drive/v2", "/drive/v3")
 
 
+#: What Google's ESF puts on an answer beside its `Server`. On www.googleapis.com on 2026-11-28
+#: (UTC) all 77 answers with `Server: ESF` carried these values, and so did the reads and batches
+#: of 2026-12-15 on Drive, Docs, Sheets, Slides and Gmail; a batch's parts carried none.
+ESF_HEADERS = {
+    "server": "ESF",
+    "x-xss-protection": "0",
+    "x-frame-options": "SAMEORIGIN",
+    "x-content-type-options": "nosniff",
+}
+
+
 def front_end_not_found(request: Request) -> Response:
     """Google's front end's 404 for a path and method no operation serves. Measured on Google
     Drive, 2026-10-22, with a Workspace member's token and with none, and on Gmail, 2026-10-23,
@@ -568,7 +579,7 @@ def front_end_not_found(request: Request) -> Response:
         b"<ins>That\xe2\x80\x99s all we know.</ins>\n",
     )
     headers = {"content-type": "text/html; charset=UTF-8"}
-    headers.update({"referrer-policy": "no-referrer"} if itself else {"server": "ESF"})
+    headers.update({"referrer-policy": "no-referrer"} if itself else ESF_HEADERS)
     return Response(body, status_code=404, headers=headers)
 
 

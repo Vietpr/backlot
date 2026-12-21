@@ -1751,6 +1751,22 @@ class _ReadAGoogleBodyUnderItsCoding:
 app.add_middleware(_ReadAGoogleBodyUnderItsCoding)
 
 
+@_middleware(
+    lambda scope: (
+        (errors.google.family(scope["path"]) is not None or scope["path"].startswith("/batch"))
+        and _a_google_operation(scope)
+    )
+)
+async def put_the_esf_headers_on_a_google_operation_answer(request: Request, call_next):
+    """Put ``google.ESF_HEADERS`` on the answer to a request real reads as an operation
+    (:func:`_a_google_operation`), a batch among them, whatever its status. Registered outside
+    :class:`_ReadAGoogleBodyUnderItsCoding`, whose 415 carried them on Drive's `about`, and inside
+    :func:`refuse_a_body_on_a_google_get_or_head`, whose 400 carried none."""
+    response = await call_next(request)
+    response.headers.update(google.ESF_HEADERS)
+    return response
+
+
 # The path prefixes whose `HEAD` is the GET with the body left off. GitHub, Atlassian, Notion,
 # Drive and Gmail because each is measured to be, and a vendor is added here once its own is rather
 # than by a rewrite that assumes they share GitHub's: both Atlassian products answered a `HEAD` with
